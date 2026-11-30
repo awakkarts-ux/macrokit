@@ -1,52 +1,77 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Media;
-using System.Threading;
 using System.Windows.Forms;
 
 namespace MacroKit.Ui
 {
-    sealed class GatherMonitor : Form
+    sealed class GatherMonitor : Panel
     {
-        readonly Field _path = new Field();
         readonly Field _match = new Field();
         readonly NumField _goal = new NumField { Min = 1, Value = 3 };
-        readonly Btn _button = new Btn { Text = "Начать", Kind = Btn.Look.Primary };
+        readonly Btn _toggle = new Btn { Text = "Начать", Kind = Btn.Look.Primary };
+        readonly Label _pathLabel;
         readonly Label _status;
+        readonly Label _details;
+        readonly Label _experience;
+        readonly ListView _resources;
+        readonly object _statisticsLock = new object();
+        readonly ToolTip _pathTip = new ToolTip();
+        readonly Stopwatch _elapsed = new Stopwatch();
         readonly System.Windows.Forms.Timer _timer = new System.Windows.Forms.Timer { Interval = 250 };
         ChatLog _reader;
-        int _count;
+        string _path;
+        GatherStatistics _statistics;
+        DateTime _started;
         int _target;
         bool _signalled;
 
-        public GatherMonitor(string path)
+        public event Action<string> PathSelected;
+
+        public GatherMonitor()
         {
-            Text = "Счётчик сбора";
-            ClientSize = new Size(560, 324);
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterParent;
+            Height = 378;
             BackColor = Theme.Surface;
-            Theme.ApplyWindowChrome(this, Theme.Surface);
+            AddLabel("СТАТИСТИКА СБОРА", 8);
+            _pathLabel = AddLabel("Chat.log не выбран", 31);
+            _pathLabel.AutoEllipsis = true;
 
-            AddField("Путь к Chat.log", _path, 16, 528);
-            _path.Box.Text = path ?? "";
-            AddField("Фрагмент строки успешного сбора", _match, 102, 528);
-            AddField("Сигнал через N записей", _goal, 188, 160);
-            _button.Bounds = new Rectangle(420, 212, 124, 52);
-            _button.Click += (s, e) => Toggle();
-            Controls.Add(_button);
-            _status = AddLabel("Одна новая подходящая строка — один результат.", 282);
+            var browse = new Btn { Text = "Выбрать Chat.log…", Kind = Btn.Look.Secondary };
+            browse.SetBounds(0, 54, 248, 40);
+            browse.Click += (s, e) => Browse();
+            Controls.Add(browse);
+
+            AddLabel("Фрагмент строки успешного сбора", 102);
+            _match.SetBounds(0, 125, 248, 42);
+            _match.Box.Text = GatherStatistics.DefaultSuccess;
+            Controls.Add(_match);
+            AddLabel("Сигнал через N записей", 174);
+            _goal.SetBounds(0, 196, 88, 42);
+            Controls.Add(_goal);
+            _toggle.SetBounds(96, 196, 152, 42);
+            _toggle.Click += (s, e) =>
+            {
+                if (_reader == null) Start();
+                else Stop();
+            };
+            Controls.Add(_toggle);
+
+            _status = AddLabel("Результатов: 0", 244);
+            _details = AddLabel("Сессия ещё не началась", 266);
+            _experience = AddLabel("Опыт сбора: 0", 288);
+            _resources = new ListView
+            {
+                Bounds = new Rectangle(0, 312, 248, 62), View = View.Details,
+                FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable,
+                BackColor = Theme.Surface, ForeColor = Theme.TextMuted, Font = Theme.Small,
+                BorderStyle = BorderStyle.None
+            };
+            _resources.Columns.Add("Ресурс", 152);
+            _resources.Columns.Add("Собрано", 76, HorizontalAlignment.Right);
+            Controls.Add(_resources);
             _timer.Tick += (s, e) => UpdateCount();
-        }
-
-        void AddField(string caption, Field field, int y, int width)
-        {
-            AddLabel(caption, y);
-            field.Bounds = new Rectangle(16, y + 24, width, 52);
-            Controls.Add(field);
         }
 
         Label AddLabel(string text, int y)
@@ -54,61 +79,108 @@ namespace MacroKit.Ui
             var label = new Label
             {
                 Text = text,
-                Bounds = new Rectangle(16, y, 528, 24),
+                Bounds = new Rectangle(0, y, 248, 22),
                 Font = Theme.Small,
-                ForeColor = Theme.TextMuted
+                ForeColor = Theme.TextMuted,
+                TextAlign = ContentAlignment.MiddleLeft
             };
             Controls.Add(label);
             return label;
         }
 
-        void Toggle()
+        public void SetPath(string path)
         {
-            if (_reader == null)
+            if (!string.Equals(_path, path, StringComparison.OrdinalIgnoreCase) && _reader != null) Stop();
+            _path = path;
+            _pathLabel.Text = string.IsNullOrWhiteSpace(path) ? "Chat.log не выбран" : path;
+            _pathLabel.ForeColor = File.Exists(path) ? Theme.TextMuted : Theme.TextFaint;
+            _pathTip.SetToolTip(_pathLabel, path);
+        }
+
+        public void SuggestSuccess(string text)
+        {
+            if (_reader == null && (string.IsNullOrWhiteSpace(_match.Box.Text) || _match.Box.Text == GatherStatistics.DefaultSuccess)
+                && !string.IsNullOrEmpty(text))
+                _match.Box.Text = text;
+        }
+
+        void Browse()
+        {
+            using (var picker = new OpenFileDialog())
             {
-                string path = _path.Box.Text.Trim();
-                string match = _match.Box.Text.Trim();
-                if (!File.Exists(path) || match.Length == 0)
+                picker.Title = "Выбрать лог игры";
+                picker.Filter = "Chat.log|Chat.log|Файлы логов (*.log)|*.log|Все файлы (*.*)|*.*";
+                if (File.Exists(_path))
                 {
-                    _status.Text = "Укажи существующий файл и введи фрагмент строки сбора.";
-                    return;
+                    picker.InitialDirectory = Path.GetDirectoryName(Path.GetFullPath(_path));
+                    picker.FileName = Path.GetFileName(_path);
                 }
-
-                _target = _goal.Value;
-                _count = 0;
-                _signalled = false;
-                _reader = ChatLog.Observe(path, line =>
-                {
-                    if (line.IndexOf(match, StringComparison.OrdinalIgnoreCase) >= 0)
-                        Interlocked.Increment(ref _count);
-                });
-                _timer.Start();
-                UpdateCount();
+                if (picker.ShowDialog(FindForm()) == DialogResult.OK && PathSelected != null)
+                    PathSelected(picker.FileName);
             }
-            else
+        }
+
+        void Start()
+        {
+            string match = _match.Box.Text.Trim();
+            if (!File.Exists(_path) || match.Length == 0)
             {
-                _timer.Stop();
-                _reader.Dispose();
-                _reader = null;
-                UpdateCount();
-                _status.Text += " · остановлено";
+                _status.Text = "Укажи файл и фрагмент строки.";
+                return;
             }
+            _target = _goal.Value;
+            _statistics = new GatherStatistics(match);
+            _started = DateTime.Now;
+            _signalled = false;
+            _reader = ChatLog.Observe(_path, line =>
+            {
+                lock (_statisticsLock) _statistics.Add(line);
+            });
+            _elapsed.Restart();
+            _timer.Start();
+            _match.Enabled = _goal.Enabled = false;
+            _toggle.Text = "Стоп";
+            UpdateCount();
+        }
 
-            bool running = _reader != null;
-            _path.Enabled = _match.Enabled = _goal.Enabled = !running;
-            _button.Text = running ? "Стоп" : "Начать";
+        void Stop()
+        {
+            _timer.Stop();
+            _elapsed.Stop();
+            _reader.Dispose();
+            _reader = null;
+            UpdateCount();
+            _match.Enabled = _goal.Enabled = true;
+            _toggle.Text = "Начать";
         }
 
         void UpdateCount()
         {
-            int count = Volatile.Read(ref _count);
+            int count;
+            long xp;
+            System.Collections.Generic.KeyValuePair<string, int>[] resources;
+            lock (_statisticsLock) resources = _statistics.Snapshot(out count, out xp);
             if (!_signalled && count >= _target)
             {
                 _signalled = true;
                 SystemSounds.Asterisk.Play();
             }
-            _status.Text = "Результатов сбора: " + count + " / " + _target;
+
+            double hours = _elapsed.Elapsed.TotalHours;
+            _status.Text = "Результатов: " + count + " / " + _target;
             if (_signalled) _status.Text += " · цель достигнута";
+            _details.Text = "Старт " + _started.ToString("HH:mm") + " · " +
+                ((int)hours).ToString("00") + _elapsed.Elapsed.ToString(@"\:mm\:ss") +
+                (count > 0 && hours > 0 ? " · " + (count / hours).ToString("F0") + " / ч" : "");
+            _experience.Text = "Опыт сбора: " + xp.ToString("N0");
+            if (_resources.Items.Count == resources.Length && string.Equals(_resources.Tag as string, _status.Text)) return;
+            _resources.Tag = _status.Text;
+            Array.Sort(resources, (left, right) => StringComparer.CurrentCultureIgnoreCase.Compare(left.Key, right.Key));
+            _resources.BeginUpdate();
+            _resources.Items.Clear();
+            foreach (var resource in resources)
+                _resources.Items.Add(new ListViewItem(new[] { resource.Key, resource.Value.ToString("N0") }));
+            _resources.EndUpdate();
         }
 
         protected override void Dispose(bool disposing)
@@ -116,6 +188,7 @@ namespace MacroKit.Ui
             if (disposing)
             {
                 _timer.Dispose();
+                _pathTip.Dispose();
                 if (_reader != null) _reader.Dispose();
             }
             base.Dispose(disposing);

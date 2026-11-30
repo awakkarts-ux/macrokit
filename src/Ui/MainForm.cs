@@ -58,11 +58,13 @@ namespace MacroKit.Ui
         NumField _numCount, _numGap;
         Label _lblCount, _lblGap, _lblRetrigger, _lblEstimate;
         Btn _btnAddKey, _btnAddDelay, _btnAddMouse, _btnAddSlide, _btnAddSeries, _btnRecord;
+        Btn _btnAddChat;
         Btn _btnUp, _btnDown, _btnEditAction, _btnDelAction;
 
         int _selectedAction = -1;
         Recorder _recorder;
         GatherMonitor _gatherMonitor;
+        bool _gatherTab;
 
         /// <summary>Последняя запись конфига провалилась — правки не на диске.</summary>
         bool _saveError;
@@ -250,7 +252,7 @@ namespace MacroKit.Ui
                 Font = Theme.Group,
                 ForeColor = Theme.TextFaint,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Bounds = new Rectangle(8, 0, 80, 44)
+                Bounds = new Rectangle(8, 0, 116, 44)
             };
 
             _countLabel = new Label
@@ -268,16 +270,28 @@ namespace MacroKit.Ui
             var addBtn = new Btn { Text = Theme.IcoAdd, Kind = Btn.Look.Tool, Font = Theme.IconSmall, Radius = Theme.RadiusSm, Size = new Size(36, 36) };
             addBtn.Click += (s, e) => AddMacro();
 
-            var gatherBtn = new Btn { Text = "Сбор", Kind = Btn.Look.Tool, Font = Theme.Small, Size = new Size(48, 36) };
-            gatherBtn.Click += (s, e) =>
+            var tabs = new Panel { Dock = DockStyle.Top, Height = 48, BackColor = Theme.Surface };
+            var macrosTab = new Btn { Text = "Макросы", Kind = Btn.Look.Primary, Bounds = new Rectangle(0, 0, 120, 38) };
+            var gatherTab = new Btn { Text = "Сбор", Kind = Btn.Look.Secondary, Bounds = new Rectangle(128, 0, 120, 38) };
+            tabs.Controls.Add(macrosTab);
+            tabs.Controls.Add(gatherTab);
+            Action<bool> selectTab = gather =>
             {
-                if (_gatherMonitor == null || _gatherMonitor.IsDisposed)
-                {
-                    _gatherMonitor = new GatherMonitor(_cfg.ChatLogPath);
-                    _gatherMonitor.Show(this);
-                }
-                else _gatherMonitor.Activate();
+                if (_cfg == null || gather == _gatherTab) return;
+                _gatherTab = gather;
+                macrosTab.Kind = gather ? Btn.Look.Secondary : Btn.Look.Primary;
+                gatherTab.Kind = gather ? Btn.Look.Primary : Btn.Look.Secondary;
+                macrosTab.Invalidate();
+                gatherTab.Invalidate();
+                title.Text = gather ? "Макросы сбора" : "Макросы";
+                importBtn.Visible = !gather;
+                _gatherMonitor.SetPath(_cfg.ChatLogPath);
+                _gatherMonitor.Visible = gather;
+                RebuildMacroList();
+                SelectMacro(VisibleMacros.FirstOrDefault());
             };
+            macrosTab.Click += (s, e) => selectTab(false);
+            gatherTab.Click += (s, e) => selectTab(true);
 
             _tips.SetToolTip(importBtn, "Импортировать .mac из родного софта клавиатуры");
             _tips.SetToolTip(addBtn, "Создать пустой макрос");
@@ -286,14 +300,12 @@ namespace MacroKit.Ui
             header.Controls.Add(_countLabel);
             header.Controls.Add(importBtn);
             header.Controls.Add(addBtn);
-            header.Controls.Add(gatherBtn);
 
             header.Resize += (s, e) =>
             {
                 addBtn.Location = new Point(header.Width - addBtn.Width, 4);
                 importBtn.Location = new Point(addBtn.Left - importBtn.Width - Theme.Gap, 4);
-                gatherBtn.Location = new Point(importBtn.Left - gatherBtn.Width - Theme.Gap, 4);
-                _countLabel.Location = new Point(gatherBtn.Left - _countLabel.Width - 8, 0);
+                _countLabel.Location = new Point(importBtn.Left - _countLabel.Width - 8, 0);
             };
 
             var footer = new Panel { Dock = DockStyle.Bottom, Height = 52, BackColor = Theme.Surface };
@@ -329,10 +341,19 @@ namespace MacroKit.Ui
             };
 
             _macroList = new ScrollHost { Dock = DockStyle.Fill, BackColor = Theme.Surface, Gap = 4 };
+            _gatherMonitor = new GatherMonitor { Dock = DockStyle.Bottom, Visible = false };
+            _gatherMonitor.PathSelected += path =>
+            {
+                _cfg.ChatLogPath = path;
+                _gatherMonitor.SetPath(path);
+                ApplyAndSave();
+            };
 
             _sidebar.Controls.Add(_macroList);
+            _sidebar.Controls.Add(_gatherMonitor);
             _sidebar.Controls.Add(footer);
             _sidebar.Controls.Add(header);
+            _sidebar.Controls.Add(tabs);
         }
 
         void BuildContent()
@@ -390,7 +411,16 @@ namespace MacroKit.Ui
 
             _btnTest = new Btn { Text = "Тест", Kind = Btn.Look.Primary };
             _btnTest.Width = _btnTest.FitWidth();
-            _btnTest.Click += (s, e) => { if (_current != null) _engine.PlayOnce(_current); };
+            _btnTest.Click += (s, e) =>
+            {
+                if (_current == null) return;
+                if (_current.Actions.Any(a => a.Kind == ActionKind.ChatCommand))
+                {
+                    MessageBox.Show(this, "Для проверки команды перейди в окно игры и нажми триггер макроса.", "MacroKit");
+                    return;
+                }
+                _engine.PlayOnce(_current);
+            };
 
             _btnDup = new Btn { Text = "Дублировать", Kind = Btn.Look.Secondary };
             _btnDup.Width = _btnDup.FitWidth();
@@ -587,8 +617,14 @@ namespace MacroKit.Ui
                 Font = Theme.Title,
                 ForeColor = Theme.TextStrong,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Bounds = new Rectangle(0, 0, 200, Theme.ControlHeight)
+                Bounds = new Rectangle(0, 0, 105, Theme.ControlHeight)
             });
+
+            _btnAddChat = new Btn { Text = "+ Чат", Kind = Btn.Look.Secondary };
+            _btnAddChat.Width = _btnAddChat.FitWidth();
+            _btnAddChat.Location = new Point(112, 0);
+            _btnAddChat.Click += (s, e) => AddAction(ActionKind.ChatCommand);
+            _actionsBar.Controls.Add(_btnAddChat);
 
             _btnAddKey = new Btn { Text = "+ Клавиша", Kind = Btn.Look.Secondary };
             _btnAddKey.Click += (s, e) => AddAction(ActionKind.KeyPress);
@@ -680,7 +716,7 @@ namespace MacroKit.Ui
 
             RebuildRail();
             RebuildMacroList();
-            SelectMacro(_cfg.Macros.Count > 0 ? _cfg.Macros[0] : null);
+            SelectMacro(VisibleMacros.FirstOrDefault());
             UpdateStatus();
 
             SaveOnly();   // фиксируем конфиг первого запуска, чтобы файл существовал сразу
@@ -810,6 +846,11 @@ namespace MacroKit.Ui
 
         // ================= список макросов =================
 
+        IEnumerable<MacroDef> VisibleMacros
+        {
+            get { return _cfg.Macros.Where(m => m.IsGathering == _gatherTab); }
+        }
+
         void RebuildMacroList()
         {
             _macroList.SuspendLayout();
@@ -820,7 +861,7 @@ namespace MacroKit.Ui
                 c.Dispose();
             }
 
-            foreach (var def in _cfg.Macros)
+            foreach (var def in VisibleMacros)
             {
                 var item = new MacroItem(def);
                 MacroDef captured = def;
@@ -833,7 +874,7 @@ namespace MacroKit.Ui
             _macroList.Relayout();
             _macroList.Invalidate();
 
-            _countLabel.Text = _cfg.Macros.Count.ToString();
+            _countLabel.Text = VisibleMacros.Count().ToString();
             RefreshProfileTips();
         }
 
@@ -873,7 +914,7 @@ namespace MacroKit.Ui
                 ApplyConflict(item);
                 item.Invalidate();
             }
-            _countLabel.Text = _cfg.Macros.Count.ToString();
+            _countLabel.Text = VisibleMacros.Count().ToString();
         }
 
         void RefreshRunningState()
@@ -894,6 +935,11 @@ namespace MacroKit.Ui
         void SelectMacro(MacroDef def)
         {
             _current = def;
+            if (_gatherTab && def != null)
+            {
+                var outcome = def.Actions.FirstOrDefault(a => a.WaitsForCommandResult);
+                if (outcome != null) _gatherMonitor.SuggestSuccess(outcome.Pattern);
+            }
             _selectedAction = -1;
 
             bool has = def != null;
@@ -1096,6 +1142,12 @@ namespace MacroKit.Ui
         /// <summary>У слайда свой редактор: параметров вдвое больше обычного действия.</summary>
         bool EditAction(MacroAction a)
         {
+            if (a.Kind == ActionKind.ChatCommand)
+            {
+                using (var dlg = new ChatCommandDialog(a, _cfg))
+                    return dlg.ShowDialog(this) == DialogResult.OK;
+            }
+
             if (a.Kind == ActionKind.Slide)
             {
                 using (var dlg = new SlideDialog(a, _engine, _cfg.GameFps))
@@ -1207,6 +1259,7 @@ namespace MacroKit.Ui
         void SetEditingEnabled(bool on)
         {
             _btnAddKey.Enabled = on;
+            _btnAddChat.Enabled = on;
             _btnAddDelay.Enabled = on;
             _btnAddMouse.Enabled = on;
             _btnEditAction.Enabled = on;
@@ -1264,7 +1317,7 @@ namespace MacroKit.Ui
 
             RebuildRail();
             RebuildMacroList();
-            SelectMacro(_cfg.Macros.Count > 0 ? _cfg.Macros[0] : null);
+            SelectMacro(VisibleMacros.FirstOrDefault());
             ApplyAndSave();
             UpdateStatus();
         }
@@ -1336,7 +1389,7 @@ namespace MacroKit.Ui
                 _cfg.ActiveProfileId = _cfg.Profiles[Math.Min(idx, _cfg.Profiles.Count - 1)].Id;
                 RebuildRail();
                 RebuildMacroList();
-                SelectMacro(_cfg.Macros.Count > 0 ? _cfg.Macros[0] : null);
+                SelectMacro(VisibleMacros.FirstOrDefault());
                 ApplyAndSave();
                 UpdateStatus();
             }
@@ -1351,7 +1404,24 @@ namespace MacroKit.Ui
 
         void AddMacro()
         {
-            var m = new MacroDef { Name = "Макрос " + (_cfg.Macros.Count + 1) };
+            var m = new MacroDef { Name = "Макрос " + (VisibleMacros.Count() + 1), IsGathering = _gatherTab };
+            if (_gatherTab)
+            {
+                using (var dlg = new PromptDialog("Название ресурса", ""))
+                {
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    string command = "/выбор " + dlg.Value;
+                    if (dlg.Value.Length == 0 || !MacroAction.IsChatCommand(command)) return;
+                    m.Name = "Сбор · " + dlg.Value;
+                    m.Repeat = RepeatMode.Toggle;
+                    m.Actions.Add(new MacroAction { Kind = ActionKind.ChatCommand, Command = command });
+                    m.Actions.Add(new MacroAction
+                    {
+                        Kind = ActionKind.ChatCommand, Command = "/атака",
+                        Pattern = GatherStatistics.DefaultSuccess, Ms = 60000
+                    });
+                }
+            }
             _cfg.Macros.Add(m);
 
             RebuildMacroList();
@@ -1449,15 +1519,11 @@ namespace MacroKit.Ui
             if (MessageBox.Show(this, "Удалить макрос «" + _current.Name + "»?", "MacroKit",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
-            int idx = _cfg.Macros.IndexOf(_current);
             _cfg.Macros.Remove(_current);
 
             RebuildMacroList();
 
-            MacroDef next = null;
-            if (_cfg.Macros.Count > 0) next = _cfg.Macros[Math.Min(idx, _cfg.Macros.Count - 1)];
-
-            SelectMacro(next);
+            SelectMacro(VisibleMacros.FirstOrDefault());
             ApplyAndSave();
         }
 
@@ -1466,6 +1532,7 @@ namespace MacroKit.Ui
         void ApplyAndSave()
         {
             _engine.Apply(_cfg);
+            _gatherMonitor.SetPath(_cfg.ChatLogPath);
             SaveOnly();
             UpdateEstimate();
         }

@@ -211,6 +211,8 @@ namespace MacroKit
         /// <summary>Весь проигрыш по режиму повтора. false — оборван.</summary>
         bool Play()
         {
+            _chatWindow = _def.Actions.Exists(a => a.Kind == ActionKind.ChatCommand)
+                ? Native.GetForegroundWindow() : IntPtr.Zero;
             switch (_def.Repeat)
             {
                 case RepeatMode.Once:
@@ -334,6 +336,10 @@ namespace MacroKit
                         if (!WaitLog(a)) return false;
                         break;
 
+                    case ActionKind.ChatCommand:
+                        if (!PlayChatCommand(a)) return false;
+                        break;
+
                     case ActionKind.Series:
                         if (!PlaySeriesStep(a)) return false;
                         break;
@@ -341,6 +347,66 @@ namespace MacroKit
             }
 
             return true;
+        }
+
+        static readonly object ChatInput = new object();
+        IntPtr _chatWindow;
+
+        bool PlayChatCommand(MacroAction action)
+        {
+            if (!action.WaitsForCommandResult) return SendChatCommand(action.Command);
+
+            var log = ChatLog.Current;
+            if (log == null)
+            {
+                _stopReason = "не задан путь к Chat.log";
+                return false;
+            }
+
+            var parts = new List<string>();
+            foreach (string text in new[] { action.Pattern, action.FailureText })
+                if (!string.IsNullOrEmpty(text)) parts.Add(System.Text.RegularExpressions.Regex.Escape(text));
+            var pattern = ChatLog.Compile("(?i:" + string.Join("|", parts) + ")");
+            if (pattern == null) return false;
+
+            using (var pending = log.Expect(pattern))
+            {
+                if (!SendChatCommand(action.Command)) return false;
+                if (log.Wait(pending, Math.Max(1, action.Ms), _stop) == null)
+                {
+                    if (!_stop.WaitOne(0)) _stopReason = "нет результата команды в Chat.log";
+                    return false;
+                }
+                return !_stop.WaitOne(0) && Native.GetForegroundWindow() == _chatWindow;
+            }
+        }
+
+        bool SendChatCommand(string command)
+        {
+            if (!MacroAction.IsChatCommand(command) || !Monitor.TryEnter(ChatInput)) return false;
+            bool opened = false;
+            try
+            {
+                if (_stop.WaitOne(0) || _chatWindow == IntPtr.Zero || Native.GetForegroundWindow() != _chatWindow) return false;
+                TapKey(0x0D);
+                opened = true;
+                if (!_waiter.Wait(150) || Native.GetForegroundWindow() != _chatWindow || !InputSender.TypeText(command)) return false;
+                if (!_waiter.Wait(150) || Native.GetForegroundWindow() != _chatWindow) return false;
+                TapKey(0x0D);
+                opened = false;
+                return _waiter.Wait(150);
+            }
+            finally
+            {
+                if (opened && Native.GetForegroundWindow() == _chatWindow) TapKey(0x1B);
+                Monitor.Exit(ChatInput);
+            }
+        }
+
+        static void TapKey(int vk)
+        {
+            InputSender.Key(vk, true);
+            InputSender.Key(vk, false);
         }
 
         /// <summary>
@@ -1222,7 +1288,7 @@ namespace MacroKit
                 if (!def.Enabled) continue;
                 foreach (var a in def.Actions)
                 {
-                    if (a.Kind == ActionKind.WaitLog) needLog = true;
+                    if (a.Kind == ActionKind.WaitLog || a.WaitsForCommandResult) needLog = true;
                     if (a.Kind == ActionKind.Series && a.SeriesUseLog)
                     {
                         needLog = true;

@@ -91,6 +91,24 @@ namespace MacroKit
 
         // ---------- клавиатура ----------
 
+        internal static bool TypeText(string text)
+        {
+            var inputs = new Native.INPUT[text.Length * 2];
+            for (int i = 0; i < text.Length; i++)
+            {
+                var key = new Native.KEYBDINPUT
+                {
+                    wScan = text[i], dwFlags = Native.KEYEVENTF_UNICODE, dwExtraInfo = SigOut
+                };
+                inputs[i * 2].type = Native.INPUT_KEYBOARD;
+                inputs[i * 2].U.ki = key;
+                key.dwFlags |= Native.KEYEVENTF_KEYUP;
+                inputs[i * 2 + 1].type = Native.INPUT_KEYBOARD;
+                inputs[i * 2 + 1].U.ki = key;
+            }
+            return Native.SendInput((uint)inputs.Length, inputs, InputSize) == inputs.Length;
+        }
+
         public static void Key(int vk, bool down)
         {
             if (vk <= 0 || vk > 254) return;

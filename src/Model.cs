@@ -16,7 +16,8 @@ namespace MacroKit
         MouseUp,
         Slide,      // скилл + отмена анимации бегом с прыжком, см. MacroAction
         WaitLog,    // ждать строку в Chat.log игры, см. ChatLog; Ms — сколько ждать максимум
-        Series      // серия умений: следующее не в кд, см. SeriesSkill и SkillTimers
+        Series,     // серия умений: следующее не в кд, см. SeriesSkill и SkillTimers
+        ChatCommand
     }
 
     /// <summary>
@@ -109,6 +110,20 @@ namespace MacroKit
 
         /// <summary>WaitLog: регулярное выражение для строки лога. Не дождались за Ms — макрос останавливается.</summary>
         public string Pattern = "";
+        public string Command = "";
+        public string FailureText = "";
+        public bool WaitsForCommandResult
+        {
+            get { return Kind == ActionKind.ChatCommand && (!string.IsNullOrEmpty(Pattern) || !string.IsNullOrEmpty(FailureText)); }
+        }
+
+        public static bool IsChatCommand(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || text.Length < 2 || text[0] != '/' || text.Length > 240) return false;
+            foreach (char c in text)
+                if (char.IsControl(c)) return false;
+            return true;
+        }
 
         /// <summary>
         /// Vk-заглушка «клавиша, которой запустили макрос». Макрос с несколькими
@@ -223,7 +238,7 @@ namespace MacroKit
         {
             return new MacroAction
             {
-                Kind = Kind, Vk = Vk, Button = Button, Ms = Ms, Pattern = Pattern,
+                Kind = Kind, Vk = Vk, Button = Button, Ms = Ms, Pattern = Pattern, Command = Command, FailureText = FailureText,
                 SkillCtrl = SkillCtrl, SkillAlt = SkillAlt, SkillShift = SkillShift,
                 CastMs = CastMs, MoveVk = MoveVk, RunMs = RunMs, PreRunMs = PreRunMs,
                 Jump = Jump, JumpAfterMs = JumpAfterMs, FreeMods = FreeMods,
@@ -268,7 +283,7 @@ namespace MacroKit
             {
                 if (IsSlide) return ((char)0xE72A).ToString();   // стрелка вперёд
                 if (Kind == ActionKind.Delay) return "\uE916";   // секундомер
-                if (Kind == ActionKind.WaitLog) return "\uE8BD"; // сообщение
+                if (Kind == ActionKind.WaitLog || Kind == ActionKind.ChatCommand) return "\uE8BD"; // сообщение
                 if (Kind == ActionKind.Series) return "\uE8CB"; // сортировка — очередь умений
                 if (IsMouse) return "\uE962";                    // мышь
                 return "\uE765";                                 // клавиатура
@@ -281,6 +296,7 @@ namespace MacroKit
             {
                 if (Kind == ActionKind.Delay) return "Пауза";
                 if (Kind == ActionKind.WaitLog) return "Ждать строку в логе";
+                if (Kind == ActionKind.ChatCommand) return "Команда в чат";
                 if (Kind == ActionKind.Series) return "Серия · " + Series.Count + " " + Plural(Series.Count, "умение", "умения", "умений");
                 if (IsSlide) return (Mode == SlideMode.Air ? "Слайд в прыжке · " : "Слайд · ")
                                   + (SkillTaps > 1 ? SkillTaps + "× " : "") + SkillText;
@@ -296,6 +312,7 @@ namespace MacroKit
                 switch (Kind)
                 {
                     case ActionKind.Delay: return Ms + " мс";
+                    case ActionKind.ChatCommand: return Command + (WaitsForCommandResult ? " · ждать результат" : "");
                     case ActionKind.WaitLog: return "«" + Pattern + "» · не дольше " + Ms + " мс";
                     case ActionKind.Series:
                     {
@@ -372,6 +389,7 @@ namespace MacroKit
     {
         public string Id = Guid.NewGuid().ToString("N");
         public string Name = "Новый макрос";
+        public bool IsGathering;
         public bool Enabled = true;
 
         public int TriggerVk;
@@ -520,6 +538,7 @@ namespace MacroKit
             {
                 Id = Guid.NewGuid().ToString("N"),
                 Name = Name,
+                IsGathering = IsGathering,
                 Enabled = Enabled,
                 TriggerVk = TriggerVk,
                 Ctrl = Ctrl,

@@ -270,6 +270,7 @@ namespace MacroKit
             if (!string.IsNullOrEmpty(id)) m.Id = id;
 
             m.Name = S(d, "name", "Без названия");
+            m.IsGathering = B(d, "isGathering", false);
             m.Enabled = B(d, "enabled", true);
             m.TriggerVk = I(d, "triggerVk", 0);
             m.LayerVk = I(d, "layerVk", 0);
@@ -312,6 +313,8 @@ namespace MacroKit
                             Button = E(ad, "button", MouseBtn.Left),
                             Ms = Math.Max(0, I(ad, "ms", 30)),
                             Pattern = S(ad, "pattern", ""),
+                            Command = S(ad, "command", ""),
+                            FailureText = S(ad, "failureText", ""),
 
                             SkillCtrl = B(ad, "skillCtrl", false),
                             SkillAlt = B(ad, "skillAlt", false),
@@ -499,6 +502,7 @@ namespace MacroKit
             sb.Append("        {\n");
             sb.Append("          \"id\": ").Append(Q(m.Id)).Append(",\n");
             sb.Append("          \"name\": ").Append(Q(m.Name)).Append(",\n");
+            if (m.IsGathering) sb.Append("          \"isGathering\": true,\n");
             sb.Append("          \"enabled\": ").Append(m.Enabled ? "true" : "false").Append(",\n");
             sb.Append("          \"triggerVk\": ").Append(m.TriggerVk).Append(",\n");
             if (m.ExtraKeys.Count > 0)
@@ -535,6 +539,15 @@ namespace MacroKit
                     if (a.IsMouse) sb.Append(", \"button\": ").Append(Q(a.Button.ToString()));
                     sb.Append(", \"ms\": ").Append(a.Ms);
                     if (a.Kind == ActionKind.WaitLog) sb.Append(", \"pattern\": ").Append(Q(a.Pattern));
+                    if (a.Kind == ActionKind.ChatCommand)
+                    {
+                        sb.Append(", \"command\": ").Append(Q(a.Command));
+                        if (a.WaitsForCommandResult)
+                        {
+                            sb.Append(", \"pattern\": ").Append(Q(a.Pattern));
+                            sb.Append(", \"failureText\": ").Append(Q(a.FailureText));
+                        }
+                    }
 
                     if (a.Kind == ActionKind.Series)
                     {
