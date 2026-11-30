@@ -40,13 +40,14 @@ namespace MacroKit.Ui
             g.SmoothingMode = SmoothingMode.AntiAlias;
             double minX = coordinates.Min(p => p.X), maxX = coordinates.Max(p => p.X);
             double minY = coordinates.Min(p => p.Y), maxY = coordinates.Max(p => p.Y);
-            double scale = Math.Min(Math.Max(1, Width - 64) / Math.Max(1, maxX - minX),
-                Math.Max(1, Height - 64) / Math.Max(1, maxY - minY));
+            // В ориентации карты Aion ось мира Y идёт вправо, а X — вниз.
+            double scale = Math.Min(Math.Max(1, Width - 64) / Math.Max(1, maxY - minY),
+                Math.Max(1, Height - 64) / Math.Max(1, maxX - minX));
             Func<RoutePosition, PointF> project = p => new PointF(
-                (float)(Width / 2d + (p.X - (minX + maxX) / 2) * scale),
-                (float)(Height / 2d - (p.Y - (minY + maxY) / 2) * scale));
+                (float)(Width / 2d + (p.Y - (minY + maxY) / 2) * scale),
+                (float)(Height / 2d + (p.X - (minX + maxX) / 2) * scale));
 
-            TextRenderer.DrawText(g, "Локация " + coordinates[0].Map + " · Y ↑", Theme.Small, new Point(12, 10), Theme.TextMuted);
+            TextRenderer.DrawText(g, "Локация " + coordinates[0].Map + " · Y → · X ↓", Theme.Small, new Point(12, 10), Theme.TextMuted);
             using (var edge = new Pen(Theme.TextFaint, 2) { DashStyle = DashStyle.Dash })
             using (var active = new Pen(Theme.Green, 3))
             using (var pin = new SolidBrush(Theme.TextMuted))
