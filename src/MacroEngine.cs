@@ -211,7 +211,7 @@ namespace MacroKit
         /// <summary>Весь проигрыш по режиму повтора. false — оборван.</summary>
         bool Play()
         {
-            _chatWindow = _def.Actions.Exists(a => a.Kind == ActionKind.ChatCommand)
+            _chatWindow = _def.Actions.Exists(a => a.UsesChat)
                 ? Native.GetForegroundWindow() : IntPtr.Zero;
             switch (_def.Repeat)
             {
@@ -281,10 +281,13 @@ namespace MacroKit
         {
             _passes++;
             var actions = _def.Actions;
+            bool route = actions.Exists(a => a.Kind == ActionKind.GatherPoint);
+            bool gathered = false;
 
             for (int i = 0; i < actions.Count; i++)
             {
                 var a = actions[i];
+                if (route && (_stop.WaitOne(0) || Native.GetForegroundWindow() != _chatWindow)) return false;
 
                 switch (a.Kind)
                 {
@@ -340,17 +343,67 @@ namespace MacroKit
                         if (!PlayChatCommand(a)) return false;
                         break;
 
+                    case ActionKind.GatherPoint:
+                        if (!PlayGatherPoint(a, ref gathered)) return false;
+                        break;
+
                     case ActionKind.Series:
                         if (!PlaySeriesStep(a)) return false;
                         break;
                 }
             }
 
+            if (route && !gathered)
+            {
+                _stopReason = "ни на одной точке сбор не начался";
+                return false;
+            }
             return true;
         }
 
         static readonly object ChatInput = new object();
         IntPtr _chatWindow;
+
+        bool PlayGatherPoint(MacroAction action, ref bool gathered)
+        {
+            var log = ChatLog.Current;
+            var started = ChatLog.Compile(@"(?i: : Вы собираете: )");
+            string success = string.IsNullOrWhiteSpace(action.Pattern) ? GatherStatistics.DefaultSuccess : action.Pattern;
+            string outcome = System.Text.RegularExpressions.Regex.Escape(success);
+            if (!string.IsNullOrWhiteSpace(action.FailureText))
+                outcome += "|" + System.Text.RegularExpressions.Regex.Escape(action.FailureText);
+            var finished = ChatLog.Compile("(?i: : (?:" + outcome + "))");
+            if (log == null || finished == null)
+            {
+                _stopReason = "нет лога или результата сбора";
+                return false;
+            }
+
+            while (!_stop.WaitOne(0))
+            {
+                if (Native.GetForegroundWindow() != _chatWindow) return false;
+                TapKey(0x1B);
+                if (!_waiter.Wait(120) || !SendChatCommand(action.Command)) return false;
+
+                using (var beginning = log.Expect(started))
+                using (var ending = log.Expect(finished))
+                {
+                    if (!SendChatCommand("/атака")) return false;
+                    string start = log.Wait(beginning, 8000, _stop);
+                    if (_stop.WaitOne(0) || Native.GetForegroundWindow() != _chatWindow) return false;
+                    if (start == null) return true;
+
+                    if (log.Wait(ending, Math.Max(1, action.Ms), _stop) == null)
+                    {
+                        if (!_stop.WaitOne(0)) _stopReason = "сбор начался, но результат не появился в Chat.log";
+                        return false;
+                    }
+                    if (_stop.WaitOne(0) || Native.GetForegroundWindow() != _chatWindow) return false;
+                    gathered = true;
+                }
+            }
+            return false;
+        }
 
         bool PlayChatCommand(MacroAction action)
         {
@@ -974,7 +1027,27 @@ namespace MacroKit
         readonly List<MacroAction> _raw = new List<MacroAction>();
         readonly Stopwatch _sw = Stopwatch.StartNew();
         readonly object _gate = new object();
+        readonly HashSet<int> _routeKeys = new HashSet<int>();
         double _last;
+        int _points;
+        bool _routeChat;
+        bool _enterHeld;
+
+        public Recorder(bool route = false) { Route = route; }
+        public bool Route { get; private set; }
+        public int Points { get { lock (_gate) return _points; } }
+        public bool MovementHeld { get { lock (_gate) return _routeKeys.Count != 0; } }
+        public bool RouteChat { get { lock (_gate) return _routeChat; } }
+
+        public void MarkPoint()
+        {
+            lock (_gate)
+            {
+                if (_routeKeys.Count != 0 || _raw.Count == 0 || _raw[_raw.Count - 1].Kind == ActionKind.GatherPoint) return;
+                _raw.Add(new MacroAction { Kind = ActionKind.GatherPoint });
+                _points++;
+            }
+        }
 
         public int Count { get { lock (_gate) return _raw.Count; } }
 
@@ -982,9 +1055,23 @@ namespace MacroKit
         {
             lock (_gate)
             {
+                if (Route)
+                {
+                    if (vk == 0x0D)
+                    {
+                        if (down && !_enterHeld) _routeChat = !_routeChat;
+                        _enterHeld = down;
+                        return;
+                    }
+                    if (_routeChat && (down || !_routeKeys.Contains(vk))) return;
+                    // WASD, Q/E, стрелки и пробел. Остальные клавиши игрок может использовать для сбора.
+                    if (vk != 0x57 && vk != 0x41 && vk != 0x53 && vk != 0x44 && vk != 0x51 && vk != 0x45
+                        && (vk < 0x25 || vk > 0x28) && vk != 0x20) return;
+                    if (!(down ? _routeKeys.Add(vk) : _routeKeys.Remove(vk))) return;
+                }
                 double now = _sw.Elapsed.TotalMilliseconds;
 
-                if (_raw.Count > 0)
+                if (_raw.Count > 0 && _raw[_raw.Count - 1].Kind != ActionKind.GatherPoint)
                 {
                     int gap = (int)Math.Round(now - _last);
                     if (gap > 0) _raw.Add(new MacroAction { Kind = ActionKind.Delay, Ms = gap });
@@ -1288,7 +1375,7 @@ namespace MacroKit
                 if (!def.Enabled) continue;
                 foreach (var a in def.Actions)
                 {
-                    if (a.Kind == ActionKind.WaitLog || a.WaitsForCommandResult) needLog = true;
+                    if (a.Kind == ActionKind.WaitLog || a.Kind == ActionKind.GatherPoint || a.WaitsForCommandResult) needLog = true;
                     if (a.Kind == ActionKind.Series && a.SeriesUseLog)
                     {
                         needLog = true;
@@ -1408,9 +1495,9 @@ namespace MacroKit
         // ---------- запись ----------
 
         /// <summary>Начать запись. onStopKey вызывается из потока хука при нажатии Esc.</summary>
-        public Recorder BeginRecord(Action onStopKey)
+        public Recorder BeginRecord(Action onStopKey, bool route = false)
         {
-            var r = new Recorder();
+            var r = new Recorder(route);
             _recordStop = onStopKey;
             _recorder = r;
             return r;
@@ -1459,6 +1546,11 @@ namespace MacroKit
             var rec = _recorder;
             if (rec != null)
             {
+                if (rec.Route && !rec.RouteChat && vk == 0x30)
+                {
+                    if (down) rec.MarkPoint();
+                    return true;
+                }
                 if (down && vk == 0x1B)
                 {
                     var stop = _recordStop;

@@ -17,7 +17,8 @@ namespace MacroKit
         Slide,      // скилл + отмена анимации бегом с прыжком, см. MacroAction
         WaitLog,    // ждать строку в Chat.log игры, см. ChatLog; Ms — сколько ждать максимум
         Series,     // серия умений: следующее не в кд, см. SeriesSkill и SkillTimers
-        ChatCommand
+        ChatCommand,
+        GatherPoint
     }
 
     /// <summary>
@@ -112,9 +113,13 @@ namespace MacroKit
         public string Pattern = "";
         public string Command = "";
         public string FailureText = "";
+        public bool UsesChat
+        {
+            get { return Kind == ActionKind.ChatCommand || Kind == ActionKind.GatherPoint; }
+        }
         public bool WaitsForCommandResult
         {
-            get { return Kind == ActionKind.ChatCommand && (!string.IsNullOrEmpty(Pattern) || !string.IsNullOrEmpty(FailureText)); }
+            get { return UsesChat && (!string.IsNullOrEmpty(Pattern) || !string.IsNullOrEmpty(FailureText)); }
         }
 
         public static bool IsChatCommand(string text)
@@ -297,6 +302,7 @@ namespace MacroKit
                 if (Kind == ActionKind.Delay) return "Пауза";
                 if (Kind == ActionKind.WaitLog) return "Ждать строку в логе";
                 if (Kind == ActionKind.ChatCommand) return "Команда в чат";
+                if (Kind == ActionKind.GatherPoint) return "Точка сбора";
                 if (Kind == ActionKind.Series) return "Серия · " + Series.Count + " " + Plural(Series.Count, "умение", "умения", "умений");
                 if (IsSlide) return (Mode == SlideMode.Air ? "Слайд в прыжке · " : "Слайд · ")
                                   + (SkillTaps > 1 ? SkillTaps + "× " : "") + SkillText;
@@ -313,6 +319,7 @@ namespace MacroKit
                 {
                     case ActionKind.Delay: return Ms + " мс";
                     case ActionKind.ChatCommand: return Command + (WaitsForCommandResult ? " · ждать результат" : "");
+                    case ActionKind.GatherPoint: return Command;
                     case ActionKind.WaitLog: return "«" + Pattern + "» · не дольше " + Ms + " мс";
                     case ActionKind.Series:
                     {

@@ -63,6 +63,7 @@ namespace MacroKit.Ui
 
         int _selectedAction = -1;
         Recorder _recorder;
+        MacroDef _recordedMacro;
         GatherMonitor _gatherMonitor;
         bool _gatherTab;
 
@@ -414,7 +415,7 @@ namespace MacroKit.Ui
             _btnTest.Click += (s, e) =>
             {
                 if (_current == null) return;
-                if (_current.Actions.Any(a => a.Kind == ActionKind.ChatCommand))
+                if (_current.Actions.Any(a => a.UsesChat))
                 {
                     MessageBox.Show(this, "Для проверки команды перейди в окно игры и нажми триггер макроса.", "MacroKit");
                     return;
@@ -643,6 +644,8 @@ namespace MacroKit.Ui
 
             _btnRecord = new Btn { Text = "Стоп · Esc", Kind = Btn.Look.Ghost };
             int recordWidth = _btnRecord.FitWidth();
+            _btnRecord.Text = "Записать круг";
+            recordWidth = Math.Max(recordWidth, _btnRecord.FitWidth());
             _btnRecord.Text = "Записать";
             _btnRecord.Width = Math.Max(recordWidth, _btnRecord.FitWidth());
             _btnRecord.Click += (s, e) => ToggleRecording();
@@ -934,7 +937,9 @@ namespace MacroKit.Ui
 
         void SelectMacro(MacroDef def)
         {
+            if (_recorder != null && def != _recordedMacro) StopRecording(false);
             _current = def;
+            if (_recorder == null) _btnRecord.Text = _gatherTab ? "Записать круг" : "Записать";
             if (_gatherTab && def != null)
             {
                 var outcome = def.Actions.FirstOrDefault(a => a.WaitsForCommandResult);
@@ -1142,7 +1147,7 @@ namespace MacroKit.Ui
         /// <summary>У слайда свой редактор: параметров вдвое больше обычного действия.</summary>
         bool EditAction(MacroAction a)
         {
-            if (a.Kind == ActionKind.ChatCommand)
+            if (a.UsesChat)
             {
                 using (var dlg = new ChatCommandDialog(a, _cfg))
                     return dlg.ShowDialog(this) == DialogResult.OK;
@@ -1210,11 +1215,27 @@ namespace MacroKit.Ui
                 return;
             }
 
+            bool route = _gatherTab;
+            if (route)
+            {
+                if (RoutePoint(_current) == null)
+                {
+                    MessageBox.Show(this, "Для записи нужен макрос с командой /выбор и названием ресурса.", "MacroKit");
+                    return;
+                }
+                if (MessageBox.Show(this,
+                    "Встань у первого куста (A). После подтверждения переключись в игру.\n\n" +
+                    "Переходи между кустами клавиатурой. На каждой новой точке отпусти клавиши движения и нажми 0 в верхнем ряду.\n" +
+                    "Вернись к A, отпусти клавиши и нажми Esc. Мышь и команды чата не записываются.",
+                    "Запись круга", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+                _engine.StopAll("запись маршрута");
+            }
+            _recordedMacro = _current;
             _recorder = _engine.BeginRecord(() =>
             {
                 try { BeginInvoke((Action)(() => StopRecording(true))); }
                 catch { }
-            });
+            }, route);
 
             _btnRecord.Text = "Стоп · Esc";
             _btnRecord.Kind = Btn.Look.Danger;
@@ -1229,16 +1250,24 @@ namespace MacroKit.Ui
 
             _engine.EndRecord();
 
-            var captured = _recorder.Build(true);
+            var recorder = _recorder;
+            var captured = recorder.Build(true);
             _recorder = null;
+            _recordedMacro = null;
 
-            _btnRecord.Text = "Записать";
+            _btnRecord.Text = _gatherTab ? "Записать круг" : "Записать";
             _btnRecord.Kind = Btn.Look.Ghost;
             _btnRecord.Invalidate();
 
             SetEditingEnabled(true);
 
-            if (!keep || captured.Count == 0) return;
+            if (!keep) return;
+            if (recorder.Route)
+            {
+                SaveRoute(recorder, captured);
+                return;
+            }
+            if (captured.Count == 0) return;
 
             var answer = MessageBox.Show(this,
                 "Записано шагов: " + captured.Count + "\n\nДобавить их в конец макроса?\n" +
@@ -1252,6 +1281,53 @@ namespace MacroKit.Ui
             _selectedAction = _current.Actions.Count - 1;
 
             RebuildActionList();
+            ApplyAndSave();
+            RefreshMacroItems();
+        }
+
+        static MacroAction RoutePoint(MacroDef macro)
+        {
+            var existing = macro.Actions.FirstOrDefault(a => a.Kind == ActionKind.GatherPoint);
+            if (existing != null) return existing.Clone();
+            var select = macro.Actions.FirstOrDefault(a => a.Kind == ActionKind.ChatCommand &&
+                a.Command.StartsWith("/выбор ", StringComparison.OrdinalIgnoreCase));
+            if (select == null) return null;
+            var attack = macro.Actions.FirstOrDefault(a => a.Kind == ActionKind.ChatCommand &&
+                string.Equals(a.Command, "/атака", StringComparison.OrdinalIgnoreCase));
+            return new MacroAction
+            {
+                Kind = ActionKind.GatherPoint, Command = select.Command,
+                Pattern = attack == null || string.IsNullOrEmpty(attack.Pattern) ? GatherStatistics.DefaultSuccess : attack.Pattern,
+                FailureText = attack == null ? "" : attack.FailureText,
+                Ms = attack == null || attack.Ms <= 0 ? 60000 : attack.Ms
+            };
+        }
+
+        void SaveRoute(Recorder recorder, List<MacroAction> captured)
+        {
+            int marks = recorder.Points;
+            if (captured.Count > 0 && captured[captured.Count - 1].Kind == ActionKind.GatherPoint)
+            {
+                captured.RemoveAt(captured.Count - 1);
+                marks--;
+            }
+            if (marks < 1 || recorder.MovementHeld)
+            {
+                MessageBox.Show(this, "Нужны отметка 0 у второго куста и записанный перебег обратно. Перед Esc отпусти клавиши движения.", "MacroKit");
+                return;
+            }
+            var point = RoutePoint(_current);
+            if (point == null) return;
+            if (MessageBox.Show(this, "Точек сбора: " + (marks + 1) + ". Заменить действия макроса записанным кругом?",
+                "Маршрут", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+            _current.Actions.Clear();
+            _current.Actions.Add(point);
+            foreach (var action in captured)
+                _current.Actions.Add(action.Kind == ActionKind.GatherPoint ? point.Clone() : action);
+            _current.Repeat = RepeatMode.Toggle;
+            _selectedAction = 0;
+            LoadEditor();
             ApplyAndSave();
             RefreshMacroItems();
         }

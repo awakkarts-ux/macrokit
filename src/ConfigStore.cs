@@ -539,7 +539,7 @@ namespace MacroKit
                     if (a.IsMouse) sb.Append(", \"button\": ").Append(Q(a.Button.ToString()));
                     sb.Append(", \"ms\": ").Append(a.Ms);
                     if (a.Kind == ActionKind.WaitLog) sb.Append(", \"pattern\": ").Append(Q(a.Pattern));
-                    if (a.Kind == ActionKind.ChatCommand)
+                    if (a.UsesChat)
                     {
                         sb.Append(", \"command\": ").Append(Q(a.Command));
                         if (a.WaitsForCommandResult)
