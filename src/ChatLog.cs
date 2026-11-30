@@ -42,6 +42,7 @@ namespace MacroKit
         public static string JournalPath = Path.Combine(ConfigStore.Dir, "chatlog-timing.txt");
 
         readonly string _path;
+        readonly Action<string> _observe;
         readonly Thread _thread;
         readonly List<Waiter> _waiters = new List<Waiter>();
         readonly object _gate = new object();
@@ -51,11 +52,17 @@ namespace MacroKit
 
         public string FilePath { get { return _path; } }
 
-        ChatLog(string path)
+        ChatLog(string path, Action<string> observe = null)
         {
             _path = path;
+            _observe = observe;
             _thread = new Thread(Loop) { IsBackground = true, Name = "MacroKit.ChatLog" };
             _thread.Start();
+        }
+
+        internal static ChatLog Observe(string path, Action<string> onLine)
+        {
+            return new ChatLog(path, onLine);
         }
 
         /// <summary>Запустить, перезапустить на другой файл или остановить (path = null).</summary>
@@ -190,7 +197,7 @@ namespace MacroKit
                                 }
                             }
 
-                            Thread.Sleep(2);
+                            Thread.Sleep(_observe == null ? 2 : 100);
                         }
                     }
                 }
@@ -220,6 +227,11 @@ namespace MacroKit
 
         void Line(string line)
         {
+            if (_observe != null)
+            {
+                _observe(line);
+                return;
+            }
             // Сначала учёт кд: кто проснётся от строки ниже, уже увидит его
             SkillTimers.OnLine(line);
 

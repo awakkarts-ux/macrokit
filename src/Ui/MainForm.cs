@@ -62,6 +62,7 @@ namespace MacroKit.Ui
 
         int _selectedAction = -1;
         Recorder _recorder;
+        GatherMonitor _gatherMonitor;
 
         /// <summary>Последняя запись конфига провалилась — правки не на диске.</summary>
         bool _saveError;
@@ -249,7 +250,7 @@ namespace MacroKit.Ui
                 Font = Theme.Group,
                 ForeColor = Theme.TextFaint,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Bounds = new Rectangle(8, 0, 120, 44)
+                Bounds = new Rectangle(8, 0, 80, 44)
             };
 
             _countLabel = new Label
@@ -267,6 +268,17 @@ namespace MacroKit.Ui
             var addBtn = new Btn { Text = Theme.IcoAdd, Kind = Btn.Look.Tool, Font = Theme.IconSmall, Radius = Theme.RadiusSm, Size = new Size(36, 36) };
             addBtn.Click += (s, e) => AddMacro();
 
+            var gatherBtn = new Btn { Text = "Сбор", Kind = Btn.Look.Tool, Font = Theme.Small, Size = new Size(48, 36) };
+            gatherBtn.Click += (s, e) =>
+            {
+                if (_gatherMonitor == null || _gatherMonitor.IsDisposed)
+                {
+                    _gatherMonitor = new GatherMonitor(_cfg.ChatLogPath);
+                    _gatherMonitor.Show(this);
+                }
+                else _gatherMonitor.Activate();
+            };
+
             _tips.SetToolTip(importBtn, "Импортировать .mac из родного софта клавиатуры");
             _tips.SetToolTip(addBtn, "Создать пустой макрос");
 
@@ -274,12 +286,14 @@ namespace MacroKit.Ui
             header.Controls.Add(_countLabel);
             header.Controls.Add(importBtn);
             header.Controls.Add(addBtn);
+            header.Controls.Add(gatherBtn);
 
             header.Resize += (s, e) =>
             {
                 addBtn.Location = new Point(header.Width - addBtn.Width, 4);
                 importBtn.Location = new Point(addBtn.Left - importBtn.Width - Theme.Gap, 4);
-                _countLabel.Location = new Point(importBtn.Left - _countLabel.Width - 12, 0);
+                gatherBtn.Location = new Point(importBtn.Left - gatherBtn.Width - Theme.Gap, 4);
+                _countLabel.Location = new Point(gatherBtn.Left - _countLabel.Width - 8, 0);
             };
 
             var footer = new Panel { Dock = DockStyle.Bottom, Height = 52, BackColor = Theme.Surface };
