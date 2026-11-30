@@ -18,7 +18,8 @@ namespace MacroKit
         WaitLog,    // ждать строку в Chat.log игры, см. ChatLog; Ms — сколько ждать максимум
         Series,     // серия умений: следующее не в кд, см. SeriesSkill и SkillTimers
         ChatCommand,
-        GatherPoint
+        GatherPoint,
+        MouseMove
     }
 
     /// <summary>
@@ -113,6 +114,9 @@ namespace MacroKit
         public string Pattern = "";
         public string Command = "";
         public string FailureText = "";
+        public string RoutePosition = "";
+        public int MouseDx;
+        public int MouseDy;
         public bool UsesChat
         {
             get { return Kind == ActionKind.ChatCommand || Kind == ActionKind.GatherPoint; }
@@ -244,6 +248,7 @@ namespace MacroKit
             return new MacroAction
             {
                 Kind = Kind, Vk = Vk, Button = Button, Ms = Ms, Pattern = Pattern, Command = Command, FailureText = FailureText,
+                RoutePosition = RoutePosition, MouseDx = MouseDx, MouseDy = MouseDy,
                 SkillCtrl = SkillCtrl, SkillAlt = SkillAlt, SkillShift = SkillShift,
                 CastMs = CastMs, MoveVk = MoveVk, RunMs = RunMs, PreRunMs = PreRunMs,
                 Jump = Jump, JumpAfterMs = JumpAfterMs, FreeMods = FreeMods,
@@ -303,6 +308,7 @@ namespace MacroKit
                 if (Kind == ActionKind.WaitLog) return "Ждать строку в логе";
                 if (Kind == ActionKind.ChatCommand) return "Команда в чат";
                 if (Kind == ActionKind.GatherPoint) return "Точка сбора";
+                if (Kind == ActionKind.MouseMove) return "Поворот мышью";
                 if (Kind == ActionKind.Series) return "Серия · " + Series.Count + " " + Plural(Series.Count, "умение", "умения", "умений");
                 if (IsSlide) return (Mode == SlideMode.Air ? "Слайд в прыжке · " : "Слайд · ")
                                   + (SkillTaps > 1 ? SkillTaps + "× " : "") + SkillText;
@@ -320,6 +326,7 @@ namespace MacroKit
                     case ActionKind.Delay: return Ms + " мс";
                     case ActionKind.ChatCommand: return Command + (WaitsForCommandResult ? " · ждать результат" : "");
                     case ActionKind.GatherPoint: return Command;
+                    case ActionKind.MouseMove: return MouseDx + ", " + MouseDy;
                     case ActionKind.WaitLog: return "«" + Pattern + "» · не дольше " + Ms + " мс";
                     case ActionKind.Series:
                     {
@@ -397,6 +404,8 @@ namespace MacroKit
         public string Id = Guid.NewGuid().ToString("N");
         public string Name = "Новый макрос";
         public bool IsGathering;
+        public string RoutePositions = "";
+        public int RouteMarkerVk = 0x30;
         public bool Enabled = true;
 
         public int TriggerVk;
@@ -546,6 +555,8 @@ namespace MacroKit
                 Id = Guid.NewGuid().ToString("N"),
                 Name = Name,
                 IsGathering = IsGathering,
+                RoutePositions = RoutePositions,
+                RouteMarkerVk = RouteMarkerVk,
                 Enabled = Enabled,
                 TriggerVk = TriggerVk,
                 Ctrl = Ctrl,

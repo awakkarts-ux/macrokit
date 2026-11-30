@@ -64,6 +64,12 @@ namespace MacroKit.Ui
         int _selectedAction = -1;
         Recorder _recorder;
         MacroDef _recordedMacro;
+        RouteEditor _routeEditor;
+        Panel _routeTabs;
+        Btn _routeTabButton, _macroTabButton;
+        bool _routePage;
+        RouteMouseCapture _routeMouse;
+        int _heardRoutePoints;
         GatherMonitor _gatherMonitor;
         bool _gatherTab;
 
@@ -382,6 +388,20 @@ namespace MacroKit.Ui
             _content.Controls.Add(_actionsBar);
             _content.Controls.Add(_settings);
             _content.Controls.Add(_topBar);
+            _routeEditor = new RouteEditor { Dock = DockStyle.Fill, Visible = false };
+            _routeEditor.Record += ToggleRecording;
+            _routeEditor.Save += ApplyAndSave;
+            _routeEditor.ChooseKey += ChooseRouteKey;
+            _content.Controls.Add(_routeEditor);
+
+            _routeTabs = new Panel { Dock = DockStyle.Top, Height = 50, Visible = false };
+            _macroTabButton = new Btn { Text = "Макрос", Bounds = new Rectangle(0, 0, 116, 38) };
+            _routeTabButton = new Btn { Text = "Маршрут", Bounds = new Rectangle(124, 0, 116, 38) };
+            _macroTabButton.Click += (s, e) => { _routePage = false; UpdateContentView(); };
+            _routeTabButton.Click += (s, e) => { _routePage = true; UpdateContentView(); };
+            _routeTabs.Controls.Add(_macroTabButton);
+            _routeTabs.Controls.Add(_routeTabButton);
+            _content.Controls.Add(_routeTabs);
         }
 
         void BuildTopBar()
@@ -730,6 +750,7 @@ namespace MacroKit.Ui
 
         void OnClosing(object sender, FormClosingEventArgs e)
         {
+            if (_recorder != null) StopRecording(false);
             _watchTimer.Stop();
             _saveTimer.Stop();
             SaveOnly();
@@ -744,6 +765,7 @@ namespace MacroKit.Ui
         {
             try
             {
+                UpdateRouteState();
                 bool active = !_cfg.OnlyInGame ||
                     ForegroundApp.Matches(ForegroundApp.CurrentFile(), _cfg.GameProcess);
                 _engine.SetGameActive(active);
@@ -947,15 +969,58 @@ namespace MacroKit.Ui
             }
             _selectedAction = -1;
 
-            bool has = def != null;
-            _topBar.Visible = has;
-            _settings.Visible = has;
-            _actionsBar.Visible = has;
-            _actionsList.Visible = has;
-            _emptyLabel.Visible = !has;
-
-            if (has) LoadEditor();
+            UpdateContentView();
+            if (def != null) LoadEditor();
             RefreshMacroItems();
+        }
+
+        void UpdateContentView()
+        {
+            bool has = _current != null;
+            bool route = has && _gatherTab && _routePage;
+            _routeTabs.Visible = has && _gatherTab;
+            _macroTabButton.Kind = route ? Btn.Look.Secondary : Btn.Look.Primary;
+            _routeTabButton.Kind = route ? Btn.Look.Primary : Btn.Look.Secondary;
+            _macroTabButton.Invalidate();
+            _routeTabButton.Invalidate();
+            _topBar.Visible = _settings.Visible = _actionsBar.Visible = _actionsList.Visible = has && !route;
+            _emptyLabel.Visible = !has;
+            _routeEditor.Visible = route;
+            if (route)
+            {
+                _routeEditor.SetMacro(_current);
+                UpdateRouteState();
+            }
+        }
+
+        void UpdateRouteState()
+        {
+            int marked = _recorder == null || !_recorder.Route ? 0 : _recorder.Points + (_recorder.StartMarked ? 1 : 0);
+            if (marked > _heardRoutePoints)
+            {
+                _heardRoutePoints = marked;
+                System.Media.SystemSounds.Asterisk.Play();
+            }
+            if (_routeEditor.Visible) _routeEditor.UpdateState(_recorder, _engine.ActiveRoute(_current));
+        }
+
+        void ChooseRouteKey()
+        {
+            if (_current == null || _recorder != null) return;
+            using (var dialog = new CaptureDialog(_engine))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK || dialog.CapturedVk == 0) return;
+                int key = dialog.CapturedVk;
+                if (key == 0x0D || key == 0x20 || (key >= 0x25 && key <= 0x28) ||
+                    key == 0x57 || key == 0x41 || key == 0x53 || key == 0x44 || key == 0x51 || key == 0x45)
+                {
+                    MessageBox.Show(this, "Выбери клавишу, которая не используется для движения или чата.", "Маршрут");
+                    return;
+                }
+                _current.RouteMarkerVk = key;
+                _routeEditor.SetMacro(_current);
+                SaveOnly();
+            }
         }
 
         // ================= редактор =================
@@ -1147,6 +1212,12 @@ namespace MacroKit.Ui
         /// <summary>У слайда свой редактор: параметров вдвое больше обычного действия.</summary>
         bool EditAction(MacroAction a)
         {
+            if (a.Kind == ActionKind.MouseMove)
+            {
+                MessageBox.Show(this, "Поворот мышью меняется при повторной записи круга.", "Маршрут");
+                return false;
+            }
+
             if (a.UsesChat)
             {
                 using (var dlg = new ChatCommandDialog(a, _cfg))
@@ -1225,8 +1296,9 @@ namespace MacroKit.Ui
                 }
                 if (MessageBox.Show(this,
                     "Встань у первого куста (A). После подтверждения переключись в игру.\n\n" +
-                    "Переходи между кустами клавиатурой. На каждой новой точке отпусти клавиши движения и нажми 0 в верхнем ряду.\n" +
-                    "Вернись к A, отпусти клавиши и нажми Esc. Мышь и команды чата не записываются.",
+                    "Переходи между кустами. Для поворотов удерживай правую кнопку мыши.\n" +
+                    "У куста отпусти клавиши и мышь, затем нажми " + RouteEditor.MarkerName(_current.RouteMarkerVk) + ".\n" +
+                    "Вернись к A, отпусти клавиши и нажми Esc.",
                     "Запись круга", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
                 _engine.StopAll("запись маршрута");
             }
@@ -1235,13 +1307,25 @@ namespace MacroKit.Ui
             {
                 try { BeginInvoke((Action)(() => StopRecording(true))); }
                 catch { }
-            }, route);
+            }, route, _current.RouteMarkerVk);
+            _heardRoutePoints = 0;
+            if (route)
+            {
+                try { _routeMouse = new RouteMouseCapture(_recorder, _cfg.GameProcess); }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    StopRecording(false);
+                    MessageBox.Show(this, "Windows не удалось начать запись мыши. Круг не записывается.", "Маршрут");
+                    return;
+                }
+            }
 
             _btnRecord.Text = "Стоп · Esc";
             _btnRecord.Kind = Btn.Look.Danger;
             _btnRecord.Invalidate();
 
             SetEditingEnabled(false);
+            UpdateRouteState();
         }
 
         void StopRecording(bool keep)
@@ -1249,6 +1333,11 @@ namespace MacroKit.Ui
             if (_recorder == null) return;
 
             _engine.EndRecord();
+            if (_routeMouse != null)
+            {
+                _routeMouse.Dispose();
+                _routeMouse = null;
+            }
 
             var recorder = _recorder;
             var captured = recorder.Build(true);
@@ -1260,6 +1349,7 @@ namespace MacroKit.Ui
             _btnRecord.Invalidate();
 
             SetEditingEnabled(true);
+            UpdateRouteState();
 
             if (!keep) return;
             if (recorder.Route)
@@ -1288,7 +1378,12 @@ namespace MacroKit.Ui
         static MacroAction RoutePoint(MacroDef macro)
         {
             var existing = macro.Actions.FirstOrDefault(a => a.Kind == ActionKind.GatherPoint);
-            if (existing != null) return existing.Clone();
+            if (existing != null)
+            {
+                var copy = existing.Clone();
+                copy.RoutePosition = "";
+                return copy;
+            }
             var select = macro.Actions.FirstOrDefault(a => a.Kind == ActionKind.ChatCommand &&
                 a.Command.StartsWith("/выбор ", StringComparison.OrdinalIgnoreCase));
             if (select == null) return null;
@@ -1313,7 +1408,8 @@ namespace MacroKit.Ui
             }
             if (marks < 1 || recorder.MovementHeld)
             {
-                MessageBox.Show(this, "Нужны отметка 0 у второго куста и записанный перебег обратно. Перед Esc отпусти клавиши движения.", "MacroKit");
+                MessageBox.Show(this, "Нужны отметка " + KeyNames.Get(_current.RouteMarkerVk) +
+                    " у второго куста и перебег обратно. Перед Esc отпусти клавиши и правую кнопку мыши.", "Маршрут");
                 return;
             }
             var point = RoutePoint(_current);
@@ -1328,6 +1424,7 @@ namespace MacroKit.Ui
             _current.Repeat = RepeatMode.Toggle;
             _selectedAction = 0;
             LoadEditor();
+            _routeEditor.SetMacro(_current);
             ApplyAndSave();
             RefreshMacroItems();
         }

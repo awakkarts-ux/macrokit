@@ -91,6 +91,17 @@ namespace MacroKit
 
         // ---------- клавиатура ----------
 
+        internal static void MoveMouse(int dx, int dy)
+        {
+            var b = Buf;
+            b[0].type = Native.INPUT_MOUSE;
+            b[0].U.mi = new Native.MOUSEINPUT
+            {
+                dx = dx, dy = dy, dwFlags = 0x0001 | 0x2000, dwExtraInfo = SigOut
+            };
+            Native.SendInput(1, b, InputSize);
+        }
+
         internal static bool TypeText(string text)
         {
             var inputs = new Native.INPUT[text.Length * 2];

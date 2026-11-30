@@ -271,6 +271,8 @@ namespace MacroKit
 
             m.Name = S(d, "name", "Без названия");
             m.IsGathering = B(d, "isGathering", false);
+            m.RoutePositions = S(d, "routePositions", "");
+            m.RouteMarkerVk = I(d, "routeMarkerVk", 0x30);
             m.Enabled = B(d, "enabled", true);
             m.TriggerVk = I(d, "triggerVk", 0);
             m.LayerVk = I(d, "layerVk", 0);
@@ -315,6 +317,9 @@ namespace MacroKit
                             Pattern = S(ad, "pattern", ""),
                             Command = S(ad, "command", ""),
                             FailureText = S(ad, "failureText", ""),
+                            RoutePosition = S(ad, "routePosition", ""),
+                            MouseDx = I(ad, "mouseDx", 0),
+                            MouseDy = I(ad, "mouseDy", 0),
 
                             SkillCtrl = B(ad, "skillCtrl", false),
                             SkillAlt = B(ad, "skillAlt", false),
@@ -503,6 +508,8 @@ namespace MacroKit
             sb.Append("          \"id\": ").Append(Q(m.Id)).Append(",\n");
             sb.Append("          \"name\": ").Append(Q(m.Name)).Append(",\n");
             if (m.IsGathering) sb.Append("          \"isGathering\": true,\n");
+            if (!string.IsNullOrEmpty(m.RoutePositions)) sb.Append("          \"routePositions\": ").Append(Q(m.RoutePositions)).Append(",\n");
+            if (m.RouteMarkerVk != 0x30) sb.Append("          \"routeMarkerVk\": ").Append(m.RouteMarkerVk).Append(",\n");
             sb.Append("          \"enabled\": ").Append(m.Enabled ? "true" : "false").Append(",\n");
             sb.Append("          \"triggerVk\": ").Append(m.TriggerVk).Append(",\n");
             if (m.ExtraKeys.Count > 0)
@@ -537,6 +544,10 @@ namespace MacroKit
                     sb.Append("            { \"kind\": ").Append(Q(a.Kind.ToString()));
                     if (a.IsKey || a.IsSlide) sb.Append(", \"vk\": ").Append(a.Vk);
                     if (a.IsMouse) sb.Append(", \"button\": ").Append(Q(a.Button.ToString()));
+                    if (a.Kind == ActionKind.MouseMove)
+                        sb.Append(", \"mouseDx\": ").Append(a.MouseDx).Append(", \"mouseDy\": ").Append(a.MouseDy);
+                    if (a.Kind == ActionKind.GatherPoint && !string.IsNullOrEmpty(a.RoutePosition))
+                        sb.Append(", \"routePosition\": ").Append(Q(a.RoutePosition));
                     sb.Append(", \"ms\": ").Append(a.Ms);
                     if (a.Kind == ActionKind.WaitLog) sb.Append(", \"pattern\": ").Append(Q(a.Pattern));
                     if (a.UsesChat)

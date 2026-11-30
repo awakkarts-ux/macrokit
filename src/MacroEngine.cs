@@ -37,6 +37,21 @@ namespace MacroKit
 
         public MacroDef Def { get { return _def; } }
         public bool IsRunning { get { return _running; } }
+        internal volatile int RoutePointIndex = -1;
+        internal volatile string RouteStage;
+        internal volatile int RouteLegMs;
+        long _routeLegStart;
+        internal double RouteLegProgress
+        {
+            get
+            {
+                int duration = RouteLegMs;
+                if (duration <= 0) return 0;
+                double elapsed = (Stopwatch.GetTimestamp() - Interlocked.Read(ref _routeLegStart)) *
+                    (1000d / Stopwatch.Frequency);
+                return Math.Max(0, Math.Min(1, elapsed / duration));
+            }
+        }
 
         /// <summary>
         /// Макрос из конфига, из которого раскрыт этот. У макроса на ряд клавиш
@@ -197,6 +212,8 @@ namespace MacroKit
                     catch (Exception ex) { ok = false; _stopReason = "ошибка: " + ex.Message; }
 
                     ReleaseAll();
+                    RoutePointIndex = -1;
+                    RouteStage = null;
                     if (journal) WriteJournal(ok, repeating, clock.Elapsed.TotalMilliseconds);
                     SetRunning(false);   // порядок важен: сначала снимаем флаг, потом читаем restart
 
@@ -283,6 +300,7 @@ namespace MacroKit
             var actions = _def.Actions;
             bool route = actions.Exists(a => a.Kind == ActionKind.GatherPoint);
             bool gathered = false;
+            RoutePointIndex = -1;
 
             for (int i = 0; i < actions.Count; i++)
             {
@@ -331,6 +349,10 @@ namespace MacroKit
                         _btnsDown.Remove(a.Button);
                         break;
 
+                    case ActionKind.MouseMove:
+                        InputSender.MoveMouse(a.MouseDx, a.MouseDy);
+                        break;
+
                     case ActionKind.Slide:
                         if (!PlaySlide(a)) return false;
                         break;
@@ -344,7 +366,14 @@ namespace MacroKit
                         break;
 
                     case ActionKind.GatherPoint:
+                        RoutePointIndex++;
                         if (!PlayGatherPoint(a, ref gathered)) return false;
+                        RouteLegMs = 0;
+                        for (int next = i + 1; next < actions.Count && actions[next].Kind != ActionKind.GatherPoint; next++)
+                            if (actions[next].Kind == ActionKind.Delay || actions[next].Kind == ActionKind.KeyPress ||
+                                actions[next].Kind == ActionKind.MouseClick) RouteLegMs += actions[next].Ms;
+                        Interlocked.Exchange(ref _routeLegStart, Stopwatch.GetTimestamp());
+                        RouteStage = "Перебег";
                         break;
 
                     case ActionKind.Series:
@@ -381,6 +410,7 @@ namespace MacroKit
 
             while (!_stop.WaitOne(0))
             {
+                RouteStage = "Ищу куст";
                 if (Native.GetForegroundWindow() != _chatWindow) return false;
                 TapKey(0x1B);
                 if (!_waiter.Wait(120) || !SendChatCommand(action.Command)) return false;
@@ -393,6 +423,7 @@ namespace MacroKit
                     if (_stop.WaitOne(0) || Native.GetForegroundWindow() != _chatWindow) return false;
                     if (start == null) return true;
 
+                    RouteStage = "Собираю";
                     if (log.Wait(ending, Math.Max(1, action.Ms), _stop) == null)
                     {
                         if (!_stop.WaitOne(0)) _stopReason = "сбор начался, но результат не появился в Chat.log";
@@ -1032,24 +1063,80 @@ namespace MacroKit
         int _points;
         bool _routeChat;
         bool _enterHeld;
+        bool _cameraHeld;
+        bool _cameraRecorded;
+        bool _startMarked;
 
-        public Recorder(bool route = false) { Route = route; }
+        public Recorder(bool route = false, int markerVk = 0x30) { Route = route; MarkerVk = markerVk; }
         public bool Route { get; private set; }
+        public int MarkerVk { get; private set; }
         public int Points { get { lock (_gate) return _points; } }
-        public bool MovementHeld { get { lock (_gate) return _routeKeys.Count != 0; } }
+        public bool StartMarked { get { lock (_gate) return _startMarked; } }
+        public bool MovementHeld { get { lock (_gate) return _routeKeys.Count != 0 || _cameraHeld; } }
         public bool RouteChat { get { lock (_gate) return _routeChat; } }
 
         public void MarkPoint()
         {
             lock (_gate)
             {
-                if (_routeKeys.Count != 0 || _raw.Count == 0 || _raw[_raw.Count - 1].Kind == ActionKind.GatherPoint) return;
+                if (_routeKeys.Count != 0 || _cameraHeld) return;
+                if (_raw.Count == 0)
+                {
+                    _startMarked = true;
+                    return;
+                }
+                if (_raw[_raw.Count - 1].Kind == ActionKind.GatherPoint) return;
                 _raw.Add(new MacroAction { Kind = ActionKind.GatherPoint });
                 _points++;
             }
         }
 
         public int Count { get { lock (_gate) return _raw.Count; } }
+
+        public void AddCamera(int dx, int dy, bool pressed, bool released)
+        {
+            lock (_gate)
+            {
+                if (!Route) return;
+                if (pressed && !_cameraHeld && !_routeChat)
+                {
+                    _cameraHeld = true;
+                }
+                if (_cameraHeld && (dx != 0 || dy != 0))
+                {
+                    if (!_cameraRecorded)
+                    {
+                        Append(new MacroAction { Kind = ActionKind.MouseDown, Button = MouseBtn.Right, Ms = 0 });
+                        _cameraRecorded = true;
+                    }
+                    var last = _raw[_raw.Count - 1];
+                    if (last.Kind == ActionKind.MouseMove && _sw.Elapsed.TotalMilliseconds - _last < 12)
+                    {
+                        last.MouseDx += dx;
+                        last.MouseDy += dy;
+                    }
+                    else Append(new MacroAction { Kind = ActionKind.MouseMove, MouseDx = dx, MouseDy = dy, Ms = 0 });
+                }
+                if (released && _cameraHeld)
+                {
+                    if (_cameraRecorded) Append(new MacroAction { Kind = ActionKind.MouseUp, Button = MouseBtn.Right, Ms = 0 });
+                    _cameraRecorded = false;
+                    _cameraHeld = false;
+                }
+            }
+        }
+
+        void Append(MacroAction action)
+        {
+            double now = _sw.Elapsed.TotalMilliseconds;
+            if (_raw.Count > 0 && _raw[_raw.Count - 1].Kind != ActionKind.GatherPoint)
+            {
+                int gap = (int)Math.Round(now - _last);
+                if (gap > 0) _raw.Add(new MacroAction { Kind = ActionKind.Delay, Ms = gap });
+            }
+            _raw.Add(action);
+            _last = now;
+        }
 
         public void Add(int vk, bool down)
         {
@@ -1069,22 +1156,13 @@ namespace MacroKit
                         && (vk < 0x25 || vk > 0x28) && vk != 0x20) return;
                     if (!(down ? _routeKeys.Add(vk) : _routeKeys.Remove(vk))) return;
                 }
-                double now = _sw.Elapsed.TotalMilliseconds;
-
-                if (_raw.Count > 0 && _raw[_raw.Count - 1].Kind != ActionKind.GatherPoint)
-                {
-                    int gap = (int)Math.Round(now - _last);
-                    if (gap > 0) _raw.Add(new MacroAction { Kind = ActionKind.Delay, Ms = gap });
-                }
-
-                _raw.Add(new MacroAction
+                Append(new MacroAction
                 {
                     Kind = down ? ActionKind.KeyDown : ActionKind.KeyUp,
                     Vk = vk,
                     Ms = 0
                 });
 
-                _last = now;
             }
         }
 
@@ -1495,9 +1573,9 @@ namespace MacroKit
         // ---------- запись ----------
 
         /// <summary>Начать запись. onStopKey вызывается из потока хука при нажатии Esc.</summary>
-        public Recorder BeginRecord(Action onStopKey, bool route = false)
+        public Recorder BeginRecord(Action onStopKey, bool route = false, int markerVk = 0x30)
         {
-            var r = new Recorder(route);
+            var r = new Recorder(route, markerVk);
             _recordStop = onStopKey;
             _recorder = r;
             return r;
@@ -1519,6 +1597,13 @@ namespace MacroKit
                 if (r.Source == def && r.IsRunning) return true;
 
             return false;
+        }
+
+        internal MacroRunner ActiveRoute(MacroDef def)
+        {
+            foreach (var runner in Runners)
+                if (runner.Source == def && runner.IsRunning && runner.RoutePointIndex >= 0) return runner;
+            return null;
         }
 
         // ---------- фильтр хука ----------
@@ -1546,7 +1631,7 @@ namespace MacroKit
             var rec = _recorder;
             if (rec != null)
             {
-                if (rec.Route && !rec.RouteChat && vk == 0x30)
+                if (rec.Route && !rec.RouteChat && vk == rec.MarkerVk)
                 {
                     if (down) rec.MarkPoint();
                     return true;
